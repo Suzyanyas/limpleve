@@ -91,7 +91,7 @@ CREATE INDEX IF NOT EXISTS idx_customers_name ON customers(name);
 -- Criar tabela de orçamentos/pedidos
 CREATE TABLE IF NOT EXISTS budgets (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  customer_id UUID REFERENCES customers(id) ON DELETE CASCADE,
+  customer_id UUID REFERENCES customers(id) ON DELETE RESTRICT,
   customer_name TEXT NOT NULL, -- Nome para exibição rápida
   customer_code TEXT, -- Código para exibição rápida
   total DECIMAL(10, 2) NOT NULL DEFAULT 0,

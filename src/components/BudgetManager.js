@@ -3,10 +3,13 @@ import html2canvas from 'html2canvas';
 import toast from 'react-hot-toast';
 import { FaThumbtack, FaReceipt, FaEdit, FaTrash, FaPrint, FaDownload, FaBoxOpen, FaSearch, FaPen, FaStore, FaGlobe, FaMoneyBillWave, FaMobile, FaCreditCard, FaRandom, FaCheckCircle, FaClock, FaHourglassHalf } from 'react-icons/fa';
 import {
-  getAllCustomers,
   getTodayBudgets,
   createCustomer,
   updateCustomer,
+  searchCustomers,
+  findPossibleDuplicateCustomers,
+  fillEmptyCustomerFields,
+  normalizeCustomerName,
   createBudget,
   updateBudget,
   updateBudgetStatus,
@@ -41,7 +44,11 @@ export default function BudgetManager({ onBack, initialBudget, openNew, onUpdate
   const [postSaleModal, setPostSaleModal] = useState(null); // { budget } após venda presencial
   const [budgets, setBudgets] = useState([]);
   const [budgetsLoading, setBudgetsLoading] = useState(false);
-  const [customers, setCustomers] = useState([]);
+  const [customerResults, setCustomerResults] = useState([]);
+  const [customerSearching, setCustomerSearching] = useState(false);
+  const [customerSearchedTerm, setCustomerSearchedTerm] = useState('');
+  const [customerSearchError, setCustomerSearchError] = useState(false);
+  const [savingCustomer, setSavingCustomer] = useState(false);
   const [products, setProducts] = useState([]);
   const [selectedCustomer, setSelectedCustomer] = useState(null);
   const [items, setItems] = useState([]);
@@ -71,6 +78,7 @@ export default function BudgetManager({ onBack, initialBudget, openNew, onUpdate
   const [confirmingPayment, setConfirmingPayment] = useState(false);
   const [approving, setApproving] = useState(false);
   const [generatingSale, setGeneratingSale] = useState(false);
+  const [savingBudget, setSavingBudget] = useState(false);
   const [customerWhatsapp, setCustomerWhatsapp] = useState('');
   const [customerFilter, setCustomerFilter] = useState('');
   const [productFilter, setProductFilter] = useState('');
@@ -92,6 +100,7 @@ export default function BudgetManager({ onBack, initialBudget, openNew, onUpdate
   const finalizarBtnRef = useRef(null);
   const productNameInputRef = useRef(null);
   const initialBudgetHandledRef = useRef(false);
+  const customerSearchSeq = useRef(0);
 
   useEffect(() => {
     if (postSaleModal) {
@@ -224,9 +233,7 @@ export default function BudgetManager({ onBack, initialBudget, openNew, onUpdate
       setManterOrcamento(!!budget.manter_orcamento);
       setDiscount(budget.discount || 0);
       setDiscountType(budget.discount_type || 'valor');
-      const local = customers.find(c => c.id === budget.customer_id);
-      const joined = budget.customers;
-      let customer = (local || joined) ? { ...(local || {}), ...(joined || {}) } : null;
+      let customer = budget.customers ? { ...budget.customers } : null;
       const hasPhone = () => customer?.phone || customer?.whatsapp;
       if (!hasPhone() && budget.customer_id) {
         const { data: freshCustomer } = await supabase
@@ -304,81 +311,95 @@ export default function BudgetManager({ onBack, initialBudget, openNew, onUpdate
   }, [initialBudget]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const loadData = async () => {
-    const [customersData, productsData] = await Promise.all([
-      getAllCustomers(),
-      getAllProducts()
-    ]);
-    setCustomers(customersData);
+    const productsData = await getAllProducts();
     setProducts(productsData.filter(p => p.isAvailable));
   };
+
+  // Busca de clientes no servidor, com debounce; respostas antigas são ignoradas
+  useEffect(() => {
+    const term = customerFilter.trim();
+    const seq = ++customerSearchSeq.current;
+    if (selectedCustomer || term.length < 2) {
+      setCustomerResults([]);
+      setCustomerSearching(false);
+      setCustomerSearchedTerm('');
+      setCustomerSearchError(false);
+      return;
+    }
+    setCustomerSearching(true);
+    const t = setTimeout(async () => {
+      const result = await searchCustomers(term);
+      if (seq !== customerSearchSeq.current) return;
+      setCustomerResults(result.data);
+      setCustomerSearchError(!result.success);
+      setCustomerSearchedTerm(term);
+      setCustomerSearching(false);
+    }, 250);
+    return () => clearTimeout(t);
+  }, [customerFilter, selectedCustomer]);
 
   const handleSelectCustomer = (customer) => {
     setSelectedCustomer(customer);
     setCustomerFilter(customer.name);
-    setCustomerWhatsapp(customer.phone || customer.whatsapp || '');
-    // Preenche endereço salvo no cadastro do cliente (pode ser editado no orçamento)
-    setDeliveryAddress(customer.address || '');
+    setCustomerWhatsapp(customer.whatsapp || customer.phone || '');
+    // Endereço do cadastro; se o cadastro não tem, mantém só o que foi digitado à mão
+    setDeliveryAddress(prev => customer.address || (prev === (selectedCustomer?.address || '') ? '' : prev));
     setShowCustomerDropdown(false);
   };
 
   const handleQuickAddCustomer = () => {
     if (!customerFilter.trim()) return;
-    setCreatingCustomer({ name: customerFilter.trim(), whatsapp: '' });
+    setCreatingCustomer({ name: customerFilter.trim(), whatsapp: '', address: deliveryAddress, duplicates: null });
     setShowCustomerDropdown(false);
   };
 
-  const handleConfirmCreate = async () => {
-    if (!creatingCustomer?.name.trim()) return;
-    const code = creatingCustomer.name.split(' ')[0] + ' ' + Math.floor(1000 + Math.random() * 9000);
-    const payload = { name: creatingCustomer.name.trim(), code };
-    if (creatingCustomer.whatsapp) payload.whatsapp = creatingCustomer.whatsapp;
-
-    const result = await createCustomer(payload);
-    if (result.success) {
-      setCustomers(prev => [...prev, result.data]);
-      setSelectedCustomer(result.data);
-      setCustomerWhatsapp(creatingCustomer.whatsapp || '');
-      toast.success('Cliente criado!');
-    } else {
-      const errMsg = result.error?.message || '';
-      if (result.error?.code === '23505' && errMsg.includes('customers_code_key')) {
-        // Colisão no código aleatório — tenta de novo com outro código
-        const newCode = creatingCustomer.name.trim().split(' ')[0] + ' ' + Math.floor(1000 + Math.random() * 9000);
-        const retry = await createCustomer({ ...payload, code: newCode });
-        if (retry.success) {
-          setCustomers(prev => [...prev, retry.data]);
-          setSelectedCustomer(retry.data);
-          setCustomerWhatsapp(creatingCustomer.whatsapp || '');
-          toast.success('Cliente criado!');
-        } else {
-          toast.error('Erro ao criar cliente.');
-        }
-      } else if (result.error?.code === '23505' && errMsg.includes('customers_name_key')) {
-        const name = creatingCustomer.name.trim().toLowerCase();
-        const all = await getAllCustomers();
-        const found = all.find(c => c.name.trim().toLowerCase() === name);
-        if (found) {
-          setCustomers(prev => prev.some(c => c.id === found.id) ? prev : [...prev, found]);
-          setSelectedCustomer(found);
-          setCustomerWhatsapp(found.phone || found.whatsapp || creatingCustomer.whatsapp || '');
-          setDeliveryAddress(found.address || '');
-          toast.success('Cliente já cadastrado, selecionado automaticamente.');
-        } else {
-          toast.error('Cliente duplicado mas não encontrado. Tente buscar pelo nome.');
-        }
-      } else {
-        toast.error('Erro ao criar cliente.');
+  const handleConfirmCreate = async (force = false) => {
+    if (savingCustomer) return;
+    const name = (creatingCustomer?.name || '').trim().replace(/\s+/g, ' ');
+    if (!name) return;
+    const whatsapp = (creatingCustomer.whatsapp || '').trim();
+    const address = (creatingCustomer.address || '').trim();
+    setSavingCustomer(true);
+    try {
+      if (!force) {
+        const dup = await findPossibleDuplicateCustomers({ name, whatsapp });
+        if (!dup.success) { toast.error('Erro ao verificar clientes existentes. Tente novamente.'); return; }
+        if (dup.data.length > 0) { setCreatingCustomer(prev => ({ ...prev, duplicates: dup.data })); return; }
       }
+      const makeCode = () => name.split(' ')[0] + ' ' + Math.floor(1000 + Math.random() * 9000);
+      const payload = { name, code: makeCode() };
+      if (whatsapp) payload.whatsapp = whatsapp;
+      if (address) payload.address = address;
+      let result = await createCustomer(payload);
+      if (!result.success && result.error?.code === '23505' && (result.error?.message || '').includes('customers_code_key')) {
+        // Colisão no código aleatório — tenta de novo com outro código
+        result = await createCustomer({ ...payload, code: makeCode() });
+      }
+      if (!result.success) { toast.error('Erro ao criar cliente.'); return; } // mantém o mini-form preenchido
+      setSelectedCustomer(result.data);
+      setCustomerWhatsapp(result.data.whatsapp || '');
+      if (address) setDeliveryAddress(address);
+      toast.success('Cliente criado!');
+      setCreatingCustomer(null);
+      setCustomerFilter('');
+    } finally {
+      setSavingCustomer(false);
     }
+  };
+
+  const handleUseExistingCustomer = (customer) => {
+    handleSelectCustomer(customer);
     setCreatingCustomer(null);
-    setCustomerFilter('');
   };
 
   const handleWhatsappBlur = async () => {
     if (!selectedCustomer?.id) return;
-    if (customerWhatsapp === (selectedCustomer.phone || '')) return;
-    await updateCustomer(selectedCustomer.id, { phone: customerWhatsapp });
-    setSelectedCustomer(prev => ({ ...prev, phone: customerWhatsapp }));
+    const value = customerWhatsapp.trim();
+    const current = (selectedCustomer.whatsapp || selectedCustomer.phone || '').trim();
+    if (!value || value === current) return;
+    const { success } = await updateCustomer(selectedCustomer.id, { whatsapp: value });
+    if (success) setSelectedCustomer(prev => ({ ...prev, whatsapp: value }));
+    else toast.error('Erro ao salvar WhatsApp no cadastro');
   };
 
 
@@ -593,20 +614,36 @@ export default function BudgetManager({ onBack, initialBudget, openNew, onUpdate
     };
   });
 
-  const persistCustomerWhatsapp = async () => {
+  const effectiveDeliveryAddress = () =>
+    (saleType === 'online' || (saleType === 'presencial' && hasDelivery)) ? deliveryAddress : '';
+
+  // Completa só campos vazios do cadastro; falha não bloqueia a venda
+  const fillCustomerFromBudget = async () => {
     if (!selectedCustomer?.id) return;
-    const current = selectedCustomer.phone || selectedCustomer.whatsapp || '';
-    if (!customerWhatsapp || customerWhatsapp === current) return;
-    await updateCustomer(selectedCustomer.id, { phone: customerWhatsapp });
-    setSelectedCustomer(prev => ({ ...prev, phone: customerWhatsapp }));
+    const { success } = await fillEmptyCustomerFields(selectedCustomer.id, {
+      whatsapp: customerWhatsapp,
+      address: effectiveDeliveryAddress()
+    });
+    if (!success) toast.error('Não foi possível completar o cadastro do cliente');
   };
 
   const handleSaveBudget = async () => {
+    if (savingBudget) return;
     if (!selectedCustomer) { toast.error('Selecione um cliente'); return; }
     if (items.length === 0) { toast.error('Adicione pelo menos um produto'); return; }
     if (!buildPaymentMethodToSave()) { toast.error('Selecione a forma de pagamento'); return; }
     if (!paymentStatus) { toast.error('Selecione o status de pagamento'); return; }
-    await persistCustomerWhatsapp();
+
+    setSavingBudget(true);
+    try {
+      await handleSaveBudgetInner();
+    } finally {
+      setSavingBudget(false);
+    }
+  };
+
+  const handleSaveBudgetInner = async () => {
+    await fillCustomerFromBudget();
 
     const budgetPayload = {
       customer_id: selectedCustomer.id || null,
@@ -669,7 +706,7 @@ export default function BudgetManager({ onBack, initialBudget, openNew, onUpdate
   };
 
   const handleGenerateSaleInner = async () => {
-    await persistCustomerWhatsapp();
+    await fillCustomerFromBudget();
 
     const customerForSale = selectedCustomer || { id: null, name: 'GERAL', code: null };
 
@@ -1010,10 +1047,11 @@ export default function BudgetManager({ onBack, initialBudget, openNew, onUpdate
     }
   };
 
-  const filteredCustomers = customers.filter(c => 
-    c.name.toLowerCase().includes(customerFilter.toLowerCase()) ||
-    (c.code && c.code.toLowerCase().includes(customerFilter.toLowerCase()))
-  );
+  const customerTerm = customerFilter.trim();
+  const customerSearchSettled = !customerSearching && customerSearchedTerm === customerTerm;
+  const visibleCustomers = customerSearchSettled ? customerResults : [];
+  const showCreateCustomer = customerTerm.length >= 2 && customerSearchSettled && !customerSearchError &&
+    !customerResults.some(c => normalizeCustomerName(c.name) === normalizeCustomerName(customerTerm));
 
   const filteredProducts = products.filter(p =>
     p.name.toLowerCase().includes(productFilter.toLowerCase())
@@ -1693,7 +1731,7 @@ export default function BudgetManager({ onBack, initialBudget, openNew, onUpdate
                   placeholder="Buscar ou criar cliente..."
                   className="customer-search-input"
                   onKeyDown={(e) => {
-                    const total = filteredCustomers.length + (customerFilter && !filteredCustomers.find(c => c.name.toLowerCase() === customerFilter.trim().toLowerCase()) ? 1 : 0);
+                    const total = visibleCustomers.length + (showCreateCustomer ? 1 : 0);
                     if (e.key === 'ArrowDown') {
                       e.preventDefault();
                       setCustomerHighlight(h => Math.min(h + 1, total - 1));
@@ -1702,12 +1740,12 @@ export default function BudgetManager({ onBack, initialBudget, openNew, onUpdate
                       setCustomerHighlight(h => Math.max(h - 1, 0));
                     } else if (e.key === 'Enter' && showCustomerDropdown) {
                       e.preventDefault();
-                      if (customerHighlight >= 0 && customerHighlight < filteredCustomers.length) {
-                        handleSelectCustomer(filteredCustomers[customerHighlight]);
-                      } else if (customerHighlight === filteredCustomers.length) {
+                      if (customerHighlight >= 0 && customerHighlight < visibleCustomers.length) {
+                        handleSelectCustomer(visibleCustomers[customerHighlight]);
+                      } else if (showCreateCustomer && customerHighlight === visibleCustomers.length) {
                         handleQuickAddCustomer();
-                      } else if (filteredCustomers.length === 1) {
-                        handleSelectCustomer(filteredCustomers[0]);
+                      } else if (visibleCustomers.length === 1) {
+                        handleSelectCustomer(visibleCustomers[0]);
                       }
                     } else if (e.key === 'Escape') {
                       setShowCustomerDropdown(false);
@@ -1722,20 +1760,27 @@ export default function BudgetManager({ onBack, initialBudget, openNew, onUpdate
 
               {showCustomerDropdown && (
                 <div className="customer-dropdown">
-                  {filteredCustomers.length > 0
-                    ? filteredCustomers.map((c, i) => (
-                        <div key={c.id} className={`customer-option${customerHighlight === i ? ' highlighted' : ''}`} onMouseDown={(e) => { e.preventDefault(); handleSelectCustomer(c); }} onMouseEnter={() => setCustomerHighlight(i)}>
-                          <span className="option-name">{c.name}</span>
-                          <span className="option-meta">
-                            {c.code && <span className="option-code">{c.code}</span>}
-                            {c.whatsapp && <span className="option-wp">📱 {c.whatsapp}</span>}
-                          </span>
-                        </div>
-                      ))
-                    : !customerFilter && <div className="customer-option empty">Nenhum cliente cadastrado ainda</div>
-                  }
-                  {customerFilter && !filteredCustomers.find(c => c.name.toLowerCase() === customerFilter.trim().toLowerCase()) && (
-                    <div className={`customer-option create${customerHighlight === filteredCustomers.length ? ' highlighted' : ''}`} onMouseDown={(e) => { e.preventDefault(); handleQuickAddCustomer(); }} onMouseEnter={() => setCustomerHighlight(filteredCustomers.length)}>
+                  {!customerTerm ? (
+                    <div className="customer-option empty">Digite nome, código ou telefone</div>
+                  ) : customerTerm.length < 2 ? (
+                    <div className="customer-option empty">Digite ao menos 2 caracteres</div>
+                  ) : !customerSearchSettled ? (
+                    <div className="customer-option empty">Buscando...</div>
+                  ) : customerSearchError ? (
+                    <div className="customer-option empty">Erro ao buscar. Tente novamente.</div>
+                  ) : (
+                    visibleCustomers.map((c, i) => (
+                      <div key={c.id} className={`customer-option${customerHighlight === i ? ' highlighted' : ''}`} onMouseDown={(e) => { e.preventDefault(); handleSelectCustomer(c); }} onMouseEnter={() => setCustomerHighlight(i)}>
+                        <span className="option-name">{c.name}</span>
+                        <span className="option-meta">
+                          {c.code && <span className="option-code">{c.code}</span>}
+                          {(c.whatsapp || c.phone) && <span className="option-wp">📱 {c.whatsapp || c.phone}</span>}
+                        </span>
+                      </div>
+                    ))
+                  )}
+                  {showCreateCustomer && (
+                    <div className={`customer-option create${customerHighlight === visibleCustomers.length ? ' highlighted' : ''}`} onMouseDown={(e) => { e.preventDefault(); handleQuickAddCustomer(); }} onMouseEnter={() => setCustomerHighlight(visibleCustomers.length)}>
                       <span className="create-icon">+</span>
                       Criar <strong>"{customerFilter}"</strong>
                     </div>
@@ -1750,20 +1795,46 @@ export default function BudgetManager({ onBack, initialBudget, openNew, onUpdate
                   <input
                     className="create-form-input"
                     value={creatingCustomer.name}
-                    onChange={(e) => setCreatingCustomer(prev => ({ ...prev, name: e.target.value }))}
+                    onChange={(e) => setCreatingCustomer(prev => ({ ...prev, name: e.target.value, duplicates: null }))}
                     placeholder="Nome do cliente"
                   />
                   <input
                     className="create-form-input"
                     value={creatingCustomer.whatsapp}
-                    onChange={(e) => setCreatingCustomer(prev => ({ ...prev, whatsapp: e.target.value }))}
+                    onChange={(e) => setCreatingCustomer(prev => ({ ...prev, whatsapp: e.target.value, duplicates: null }))}
                     placeholder="📱 WhatsApp (ex: 88999999999)"
                     type="tel"
                     autoFocus
                   />
+                  <input
+                    className="create-form-input"
+                    value={creatingCustomer.address || ''}
+                    onChange={(e) => setCreatingCustomer(prev => ({ ...prev, address: e.target.value }))}
+                    placeholder="Endereço (opcional)"
+                  />
+                  {creatingCustomer.duplicates?.length > 0 && (
+                    <div className="create-form-duplicates">
+                      <div className="create-form-dup-title">Já existe cliente com este nome ou telefone:</div>
+                      {creatingCustomer.duplicates.map(c => (
+                        <div key={c.id} className="create-form-dup">
+                          <div className="create-form-dup-info">
+                            <strong>{c.name}</strong>
+                            <span>{[c.code, c.whatsapp || c.phone, c.address].filter(Boolean).join(' · ')}</span>
+                          </div>
+                          <button className="create-form-dup-use" onMouseDown={(e) => { e.preventDefault(); handleUseExistingCustomer(c); }}>Usar este</button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                   <div className="create-form-actions">
                     <button className="create-form-cancel" onMouseDown={() => setCreatingCustomer(null)}>Cancelar</button>
-                    <button className="create-form-save" onMouseDown={handleConfirmCreate}>Salvar</button>
+                    <button
+                      className="create-form-save"
+                      disabled={savingCustomer}
+                      onMouseDown={() => handleConfirmCreate(creatingCustomer.duplicates?.length > 0)}
+                    >
+                      {savingCustomer ? 'Salvando...' : creatingCustomer.duplicates?.length > 0 ? 'Criar mesmo assim' : 'Salvar'}
+                    </button>
                   </div>
                 </div>
               )}
@@ -2318,9 +2389,9 @@ export default function BudgetManager({ onBack, initialBudget, openNew, onUpdate
           <button
             className="btn-primary btn-save-draft"
             onClick={handleSaveBudget}
-            disabled={!selectedCustomer || items.length === 0}
+            disabled={!selectedCustomer || items.length === 0 || savingBudget}
           >
-            {budgetData ? 'Salvar Alterações' : 'Salvar Orçamento'}
+            {savingBudget ? 'Salvando...' : budgetData ? 'Salvar Alterações' : 'Salvar Orçamento'}
           </button>
           <button
             className="btn-primary btn-generate-sale"

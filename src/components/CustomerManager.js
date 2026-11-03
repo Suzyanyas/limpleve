@@ -4,7 +4,7 @@ import toast from 'react-hot-toast';
 import { getAllCustomers, createCustomer, updateCustomer, deleteCustomer } from '../services/managementService';
 import './CustomerManager.css';
 
-const EMPTY_FORM = { name: '', code: '', phone: '', address: '', notes: '' };
+const EMPTY_FORM = { name: '', code: '', whatsapp: '', address: '', notes: '' };
 
 export default function CustomerManager() {
   const [customers, setCustomers] = useState([]);
@@ -38,7 +38,7 @@ export default function CustomerManager() {
     setForm({
       name: customer.name || '',
       code: customer.code || '',
-      phone: customer.phone || customer.whatsapp || '',
+      whatsapp: customer.whatsapp || customer.phone || '',
       address: customer.address || '',
       notes: customer.notes || '',
     });
@@ -74,16 +74,17 @@ export default function CustomerManager() {
   };
 
   const handleDelete = async (id) => {
-    const { success } = await deleteCustomer(id);
+    const { success, error } = await deleteCustomer(id);
     if (success) { toast.success('Cliente excluído.'); setCustomers(c => c.filter(x => x.id !== id)); }
-    else toast.error('Erro ao excluir. Verifique se o cliente tem pedidos vinculados.');
+    else if (error?.code === '23503') toast.error('Este cliente tem orçamentos e não pode ser excluído.');
+    else toast.error('Erro ao excluir cliente.');
     setConfirmDelete(null);
   };
 
   const filtered = customers.filter(c =>
     c.name.toLowerCase().includes(search.toLowerCase()) ||
     (c.code || '').toLowerCase().includes(search.toLowerCase()) ||
-    (c.phone || c.whatsapp || '').includes(search)
+    (c.whatsapp || c.phone || '').includes(search)
   );
 
   return (
@@ -124,7 +125,7 @@ export default function CustomerManager() {
             <div className="cm-form-row">
               <div className="cm-field">
                 <label>Telefone / WhatsApp</label>
-                <input name="phone" value={form.phone} onChange={handleChange} placeholder="(11) 99999-9999" />
+                <input name="whatsapp" value={form.whatsapp} onChange={handleChange} placeholder="(11) 99999-9999" />
               </div>
               <div className="cm-field">
                 <label>Endereço</label>
@@ -171,8 +172,8 @@ export default function CustomerManager() {
                   <td className="cm-td-name">{customer.name}</td>
                   <td>{customer.code || <span className="cm-empty-cell">—</span>}</td>
                   <td>
-                    {(customer.phone || customer.whatsapp)
-                      ? <a href={`https://wa.me/55${(customer.phone || customer.whatsapp).replace(/\D/g, '')}`} target="_blank" rel="noreferrer" className="cm-whatsapp">{customer.phone || customer.whatsapp}</a>
+                    {(customer.whatsapp || customer.phone)
+                      ? <a href={`https://wa.me/55${(customer.whatsapp || customer.phone).replace(/\D/g, '')}`} target="_blank" rel="noreferrer" className="cm-whatsapp">{customer.whatsapp || customer.phone}</a>
                       : <span className="cm-empty-cell">—</span>}
                   </td>
                   <td>{customer.address || <span className="cm-empty-cell">—</span>}</td>

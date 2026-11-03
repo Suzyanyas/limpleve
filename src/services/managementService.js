@@ -1,18 +1,33 @@
 import { supabase } from '../supabaseClient';
 
+// O Supabase corta qualquer select em 1000 linhas; busca página por página até a última.
+// buildQuery deve devolver uma query nova a cada chamada, ordenada com desempate único (ex.: .order('id')).
+const PAGE_SIZE = 1000;
+const fetchAllRows = async (buildQuery) => {
+  const rows = [];
+  const seen = new Set();
+  for (let from = 0; ; from += PAGE_SIZE) {
+    const { data, error } = await buildQuery().range(from, from + PAGE_SIZE - 1);
+    if (error) throw error;
+    // Uma inserção entre páginas desloca o offset; ignora a linha repetida
+    (data || []).forEach(r => {
+      if (r.id == null || !seen.has(r.id)) { seen.add(r.id); rows.push(r); }
+    });
+    if (!data || data.length < PAGE_SIZE) return rows;
+  }
+};
+
 // ============================================
 // CLIENTES
 // ============================================
 
 export const getAllCustomers = async () => {
   try {
-    const { data, error } = await supabase
+    return await fetchAllRows(() => supabase
       .from('customers')
       .select('*')
-      .order('name', { ascending: true });
-    
-    if (error) throw error;
-    return data || [];
+      .order('name', { ascending: true })
+      .order('id'));
   } catch (error) {
     console.error('Erro ao buscar clientes:', error);
     return [];
@@ -81,13 +96,144 @@ export const deleteCustomer = async (id) => {
   }
 };
 
+const CUSTOMER_SEARCH_COLUMNS = 'id, name, code, whatsapp, phone, address';
+
+export const normalizeCustomerName = (s) =>
+  (s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().replace(/\s+/g, ' ').toLowerCase();
+
+// Só dígitos, sem DDI 55 (só quando sobra número com DDD: DDD 55 existe) e sem zero à esquerda
+export const normalizePhoneDigits = (v) => {
+  let d = String(v || '').replace(/\D/g, '');
+  if (d.length >= 12 && d.startsWith('55')) d = d.slice(2);
+  return d.replace(/^0+/, '');
+};
+
+// Remove caracteres que quebram o .or() do PostgREST ou viram curinga
+const searchWords = (term) =>
+  (term || '').replace(/[,.()"\\%_*:]/g, ' ').trim().split(/\s+/).filter(Boolean);
+
+// Palavras viram %a%b%
+const toIlikePattern = (term) => {
+  const words = searchWords(term);
+  return words.length ? `%${words.join('%')}%` : '';
+};
+
+// Dígitos em ordem com qualquer separador entre eles: acha 88-993637874, (88) 99363-7874...
+// Entre aspas no .or() para o PostgREST não interpretar * ou [ ] (ex.: "8[^0-9]*8[^0-9]*9")
+const phoneRegexFilters = (digits) => {
+  const re = digits.split('').join('[^0-9]*');
+  return [`whatsapp.imatch."${re}"`, `phone.imatch."${re}"`];
+};
+
+const samePhone = (a, b) =>
+  !!a && !!b && (a === b || (Math.min(a.length, b.length) >= 8 && (a.endsWith(b) || b.endsWith(a))));
+
+// Busca sem acento e por dígitos do telefone (sql/002); sem a função no banco, cai na busca ilike
+let searchRpcFallbackWarned = false;
+const warnSearchRpcFallback = (error) => {
+  if (searchRpcFallbackWarned) return;
+  searchRpcFallbackWarned = true;
+  console.warn('Função search_customers (sql/002) não encontrada; usando busca ilike.', error);
+};
+
+export const searchCustomers = async (term, limit = 20) => {
+  const { data, error } = await supabase.rpc('search_customers', { p_term: term, p_limit: limit });
+  if (!error) return { success: true, data: data || [] };
+  if (!isMissingRpc(error)) {
+    console.error('Erro ao buscar clientes:', error);
+    return { success: false, error, data: [] };
+  }
+  warnSearchRpcFallback(error);
+  return searchCustomersIlike(term, limit);
+};
+
+const searchCustomersIlike = async (term, limit) => {
+  try {
+    const filters = [];
+    const pattern = toIlikePattern(term);
+    if (pattern) filters.push(`name.ilike.${pattern}`, `code.ilike.${pattern}`);
+    const digits = normalizePhoneDigits(term);
+    if (digits.length >= 4) filters.push(...phoneRegexFilters(digits));
+    if (!filters.length) return { success: true, data: [] };
+    const { data, error } = await supabase
+      .from('customers')
+      .select(CUSTOMER_SEARCH_COLUMNS)
+      .or(filters.join(','))
+      .order('name', { ascending: true })
+      .limit(limit);
+    if (error) throw error;
+    return { success: true, data: data || [] };
+  } catch (error) {
+    console.error('Erro ao buscar clientes:', error);
+    return { success: false, error, data: [] };
+  }
+};
+
+export const findPossibleDuplicateCustomers = async ({ name, whatsapp }) => {
+  try {
+    let candidates = [];
+    const filters = [];
+    const words = searchWords(name);
+    if (words.length) {
+      // Mesmo filtro de antes: pega o nome igual mesmo se a busca sem acento passar de 50 resultados
+      filters.push(`name.ilike.${words.join('%')}`);
+      // Candidatos sem acento (Joao x João); sem a função no banco, fica só o filtro acima
+      const { data, error } = await supabase.rpc('search_customers', { p_term: name, p_limit: 50 });
+      if (!error) candidates = data || [];
+      else if (isMissingRpc(error)) warnSearchRpcFallback(error);
+      else throw error;
+    }
+    const digits = normalizePhoneDigits(whatsapp);
+    if (digits.length >= 8) filters.push(...phoneRegexFilters(digits.slice(-8)));
+    if (filters.length) {
+      const { data, error } = await supabase
+        .from('customers')
+        .select(CUSTOMER_SEARCH_COLUMNS)
+        .or(filters.join(','))
+        .limit(50);
+      if (error) throw error;
+      candidates = candidates.concat(data || []);
+    }
+    const unique = [...new Map(candidates.map(c => [c.id, c])).values()];
+    const key = normalizeCustomerName(name);
+    const matches = unique.filter(c =>
+      (key && normalizeCustomerName(c.name) === key) ||
+      (digits.length >= 8 && [c.whatsapp, c.phone].some(p => samePhone(digits, normalizePhoneDigits(p))))
+    );
+    return { success: true, data: matches };
+  } catch (error) {
+    console.error('Erro ao verificar clientes duplicados:', error);
+    return { success: false, error };
+  }
+};
+
+// Preenche só campos vazios: o filtro está no UPDATE, nunca sobrescreve
+export const fillEmptyCustomerFields = async (id, { whatsapp, address }) => {
+  try {
+    const fields = { whatsapp: (whatsapp || '').trim(), address: (address || '').trim() };
+    for (const [col, value] of Object.entries(fields)) {
+      if (!value) continue;
+      const { error } = await supabase
+        .from('customers')
+        .update({ [col]: value })
+        .eq('id', id)
+        .or(`${col}.is.null,${col}.eq.`);
+      if (error) throw error;
+    }
+    return { success: true };
+  } catch (error) {
+    console.error('Erro ao completar cadastro do cliente:', error);
+    return { success: false, error };
+  }
+};
+
 // ============================================
 // ORÇAMENTOS
 // ============================================
 
 export const getAllBudgets = async () => {
   try {
-    const { data, error } = await supabase
+    return await fetchAllRows(() => supabase
       .from('budgets')
       .select(`
         *,
@@ -100,10 +246,8 @@ export const getAllBudgets = async () => {
           total_price
         )
       `)
-      .order('created_at', { ascending: false });
-    
-    if (error) throw error;
-    return data || [];
+      .order('created_at', { ascending: false })
+      .order('id'));
   } catch (error) {
     console.error('Erro ao buscar orçamentos:', error);
     return [];
@@ -127,8 +271,10 @@ export const getBudgetById = async (id) => {
         customers (
           id,
           name,
+          code,
           whatsapp,
-          phone
+          phone,
+          address
         )
       `)
       .eq('id', id)
@@ -246,7 +392,7 @@ export const deleteBudgetItem = async (id) => {
 
 export const getAllDeliveryRoutes = async () => {
   try {
-    const { data, error } = await supabase
+    return await fetchAllRows(() => supabase
       .from('delivery_routes')
       .select(`
         *,
@@ -269,10 +415,8 @@ export const getAllDeliveryRoutes = async () => {
           )
         )
       `)
-      .order('created_at', { ascending: false });
-
-    if (error) throw error;
-    return data || [];
+      .order('created_at', { ascending: false })
+      .order('id'));
   } catch (error) {
     console.error('Erro ao buscar rotas de entrega:', error);
     return [];
@@ -485,16 +629,15 @@ export const getDailyHistory = async (days = 30) => {
     since.setDate(since.getDate() - days + 1);
     since.setHours(0, 0, 0, 0);
 
-    const { data, error } = await supabase
+    const data = await fetchAllRows(() => supabase
       .from('budgets')
       .select(`
         id, customer_name, total, status, sale_type, payment_status, payment_method, entrada_valor, created_at, updated_at,
         budget_items(product_name, quantity, total_price)
       `)
       .gte('created_at', since.toISOString())
-      .order('created_at', { ascending: false });
-
-    if (error) throw error;
+      .order('created_at', { ascending: false })
+      .order('id'));
 
     // Agrupa por data no calendário de São Paulo (independente do fuso do navegador)
     const grouped = {};
@@ -596,13 +739,14 @@ const parseFormaPagamento = (forma, valor) => {
 // com base no dinheiro efetivamente recebido em cash_transactions (tipo = 'venda').
 export const getPaymentMethodReport = async (startDate, endDate) => {
   try {
-    const { data, error } = await supabase
+    const data = await fetchAllRows(() => supabase
       .from('cash_transactions')
       .select('id, valor, forma_pagamento, created_at, budgets(customer_name)')
       .eq('tipo', 'venda')
       .gte('created_at', startDate.toISOString())
-      .lt('created_at', endDate.toISOString());
-    if (error) throw error;
+      .lt('created_at', endDate.toISOString())
+      .order('created_at', { ascending: true })
+      .order('id'));
 
     const porDia = {};
     const mistoDetalhe = [];
@@ -639,25 +783,38 @@ export const getPaymentMethodReport = async (startDate, endDate) => {
 // FILTROS DO DIA (limpeza automática à meia-noite)
 // ============================================
 
-const getTodayStart = () => {
-  const now = new Date();
-  now.setHours(0, 0, 0, 0);
-  return now;
-};
+// Início do dia em Fortaleza (UTC-3, sem horário de verão), mesmo padrão de getTodayPendingPaymentsCount
+const fortalezaTodayStart = () => `${ceFortaleza(new Date())}T00:00:00-03:00`;
 
 export const getTodayBudgets = async () => {
-  const all = await getAllBudgets();
-  const todayStart = getTodayStart();
-  return all.filter(b =>
-    (new Date(b.created_at) >= todayStart || b.manter_orcamento) &&
-    b.status !== 'delivered' &&
-    b.status !== 'cancelled'
-  );
+  try {
+    const todayStart = fortalezaTodayStart();
+    return await fetchAllRows(() => supabase
+      .from('budgets')
+      .select(`
+        *,
+        budget_items (
+          id,
+          product_id,
+          product_name,
+          quantity,
+          unit_price,
+          total_price
+        )
+      `)
+      .not('status', 'in', '("delivered","cancelled")')
+      .or(`created_at.gte."${todayStart}",manter_orcamento.eq.true`)
+      .order('created_at', { ascending: false })
+      .order('id'));
+  } catch (error) {
+    console.error('Erro ao buscar orçamentos do dia:', error);
+    return [];
+  }
 };
 
 export const getPendingPayments = async () => {
   try {
-    const { data, error } = await supabase
+    return await fetchAllRows(() => supabase
       .from('budgets')
       .select(`
         id,
@@ -678,10 +835,8 @@ export const getPendingPayments = async () => {
       `)
       .in('payment_status', ['a_receber', 'parcial'])
       .not('status', 'in', '("cancelled","delivered")')
-      .order('created_at', { ascending: true });
-
-    if (error) throw error;
-    return data || [];
+      .order('created_at', { ascending: true })
+      .order('id'));
   } catch (error) {
     console.error('Erro ao buscar pagamentos pendentes:', error);
     return [];
@@ -689,140 +844,196 @@ export const getPendingPayments = async () => {
 };
 
 export const getTodayDeliveryRoutes = async () => {
-  const all = await getAllDeliveryRoutes();
-  const todayStart = getTodayStart();
-  return all.filter(r =>
-    new Date(r.created_at) >= todayStart &&
-    r.status !== 'delivered' &&
-    r.status !== 'cancelled'
-  );
+  try {
+    return await fetchAllRows(() => supabase
+      .from('delivery_routes')
+      .select(`
+        *,
+        budgets (
+          id,
+          total,
+          payment_method,
+          payment_status,
+          entrada_valor,
+          delivery_address,
+          sale_type,
+          budget_items (
+            product_name,
+            quantity,
+            unit_price,
+            total_price
+          ),
+          customers (
+            whatsapp
+          )
+        )
+      `)
+      .gte('created_at', fortalezaTodayStart())
+      .not('status', 'in', '("delivered","cancelled")')
+      .order('created_at', { ascending: false })
+      .order('id'));
+  } catch (error) {
+    console.error('Erro ao buscar rotas do dia:', error);
+    return [];
+  }
 };
 
 // ============================================
 // ESTATÍSTICAS
 // ============================================
 
-export const getOverviewStats = async () => {
+const SALE_STATUSES = ['confirmed', 'delivered'];
+
+// Função RPC ainda não criada no banco (sql/004 não rodado)
+const isMissingRpc = (error) => error?.code === 'PGRST202' || error?.code === '42883';
+let rpcFallbackWarned = false;
+const warnRpcFallback = (error) => {
+  if (rpcFallbackWarned) return;
+  rpcFallbackWarned = true;
+  console.warn('Funções do sql/004_dashboard_aggregates.sql não encontradas; usando consultas paginadas.', error);
+};
+
+// Cada número do painel falha sozinho: loga e devolve o valor padrão, sem derrubar os outros
+const safeFigure = async (label, fn, fallback) => {
   try {
-    const now = new Date();
-    const year = now.getFullYear();
-    const month = String(now.getMonth() + 1).padStart(2, '0');
-    const startOfWeek = new Date(now - 7 * 24 * 60 * 60 * 1000).toISOString();
-
-    const [budgetsRes, allBudgetsRes, routesRes] = await Promise.all([
-      supabase
-        .from('budgets')
-        .select('id, total, status, created_at, sale_type, payment_status, entrada_valor, budget_items(product_name, quantity, total_price)')
-        .order('created_at', { ascending: false })
-        .limit(2000),
-      supabase
-        .from('budgets')
-        .select('id, total, status'),
-      supabase
-        .from('delivery_routes')
-        .select('id, status, budget_id')
-    ]);
-
-    if (budgetsRes.error) throw budgetsRes.error;
-    if (allBudgetsRes.error) throw allBudgetsRes.error;
-
-    const budgets = budgetsRes.data || [];
-    const allBudgets = allBudgetsRes.data || [];
-    const routes = routesRes.data || [];
-
-    // Apenas vendas confirmadas (exclui rascunhos e cancelados)
-    const sales = budgets.filter(b => b.status === 'confirmed' || b.status === 'delivered');
-    const monthSales = sales.filter(b => b.created_at.startsWith(`${year}-${month}`));
-    const weekSales = sales.filter(b => b.created_at >= startOfWeek);
-
-    // Faturamento (apenas vendas confirmadas)
-    const allSales = allBudgets.filter(b => b.status === 'confirmed' || b.status === 'delivered');
-    const totalRevenue = allSales.reduce((sum, b) => sum + parseFloat(b.total || 0), 0);
-    const monthRevenue = monthSales.reduce((sum, b) => {
-      if (b.payment_status === 'pago') {
-        return sum + parseFloat(b.total || 0);
-      }
-      if (b.payment_status === 'parcial') {
-        return sum + parseFloat(b.entrada_valor || 0);
-      }
-      return sum;
-    }, 0);
-
-    // Ticket médio
-    const paidSales = sales.filter(b => b.payment_status === 'pago');
-    const avgTicket = paidSales.length > 0
-      ? paidSales.reduce((sum, b) => sum + parseFloat(b.total || 0), 0) / paidSales.length
-      : 0;
-
-    // Entregues = rotas com status delivered
-    const delivered = routes.filter(r => r.status === 'delivered').length;
-    const cancelled = budgets.filter(b => b.status === 'cancelled').length;
-
-    // Breakdown presencial vs online
-    const presencial = sales.filter(b => b.sale_type === 'presencial' || !b.sale_type).length;
-    const online = sales.filter(b => b.sale_type === 'online').length;
-
-    // A receber: queries direcionadas (mês atual + histórico)
-    const startOfMonth = `${year}-${month}-01`;
-    const nextMonthDate = new Date(now.getFullYear(), now.getMonth() + 1, 1);
-    const startOfNextMonth = `${nextMonthDate.getFullYear()}-${String(nextMonthDate.getMonth() + 1).padStart(2, '0')}-01`;
-
-    const [pendingCurrentRes, pendingHistoricalRes] = await Promise.all([
-      supabase
-        .from('budgets')
-        .select('id, total, payment_status, entrada_valor')
-        .in('payment_status', ['a_receber', 'parcial'])
-        .not('status', 'in', '("cancelled","delivered")')
-        .gte('created_at', startOfMonth)
-        .lt('created_at', startOfNextMonth),
-      supabase
-        .from('budgets')
-        .select('id')
-        .in('payment_status', ['a_receber', 'parcial'])
-        .not('status', 'in', '("cancelled","delivered")')
-        .lt('created_at', startOfMonth)
-    ]);
-
-    const pendingCurrentData = pendingCurrentRes.data || [];
-    const pendingTotal = pendingCurrentData.reduce((sum, b) => {
-      if (b.payment_status === 'a_receber') return sum + parseFloat(b.total || 0);
-      if (b.payment_status === 'parcial') return sum + Math.max(0, parseFloat(b.total || 0) - parseFloat(b.entrada_valor || 0));
-      return sum;
-    }, 0);
-    const pendingHistoricalCount = (pendingHistoricalRes.data || []).length;
-
-    // Produtos mais vendidos (de vendas confirmadas, itens já vêm junto com o budget)
-    const productMap = {};
-    sales.forEach(b => {
-      (b.budget_items || []).forEach(item => {
-        const name = item.product_name;
-        if (!productMap[name]) productMap[name] = { name, qty: 0, revenue: 0 };
-        productMap[name].qty += parseInt(item.quantity || 0);
-        productMap[name].revenue += parseFloat(item.total_price || 0);
-      });
-    });
-    const topProducts = Object.values(productMap)
-      .sort((a, b) => b.qty - a.qty)
-      .slice(0, 5);
-
-    return {
-      monthCount: monthSales.length,
-      weekCount: weekSales.length,
-      totalRevenue,
-      monthRevenue,
-      avgTicket,
-      delivered,
-      cancelled,
-      presencial,
-      online,
-      pendingTotal,
-      pendingHistoricalCount,
-      topProducts
-    };
+    return await fn();
   } catch (error) {
-    console.error('Erro ao buscar estatísticas:', error);
-    return null;
+    console.error(`Erro ao calcular ${label}:`, error);
+    return fallback;
   }
+};
+
+// Faturamento total e base do ticket médio (vendas confirmed/delivered com payment_status 'pago'), histórico completo
+const getSalesTotals = async () => {
+  const { data, error } = await supabase.rpc('sales_totals');
+  if (!error) {
+    const row = (data && data[0]) || {};
+    return {
+      totalRevenue: Number(row.total_revenue) || 0,
+      paidTotal: Number(row.paid_total) || 0,
+      paidCount: Number(row.paid_count) || 0
+    };
+  }
+  if (!isMissingRpc(error)) throw error;
+  warnRpcFallback(error);
+  const sales = await fetchAllRows(() => supabase
+    .from('budgets')
+    .select('id, total, payment_status')
+    .in('status', SALE_STATUSES)
+    .order('id'));
+  const paid = sales.filter(b => b.payment_status === 'pago');
+  return {
+    totalRevenue: sales.reduce((sum, b) => sum + parseFloat(b.total || 0), 0),
+    paidTotal: paid.reduce((sum, b) => sum + parseFloat(b.total || 0), 0),
+    paidCount: paid.length
+  };
+};
+
+const getTopProducts = async (limit = 5) => {
+  const { data, error } = await supabase.rpc('top_products', { p_limit: limit });
+  if (!error) {
+    return (data || []).map(p => ({ name: p.name, qty: Number(p.qty) || 0, revenue: Number(p.revenue) || 0 }));
+  }
+  if (!isMissingRpc(error)) throw error;
+  warnRpcFallback(error);
+  // Sem a função no banco: só os últimos 90 dias, para não paginar o histórico inteiro de itens
+  const since = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000).toISOString();
+  const items = await fetchAllRows(() => supabase
+    .from('budget_items')
+    .select('id, product_name, quantity, total_price, budgets!inner(status, created_at)')
+    .in('budgets.status', SALE_STATUSES)
+    .gte('budgets.created_at', since)
+    .order('id'));
+  const productMap = {};
+  items.forEach(item => {
+    const name = item.product_name;
+    if (!productMap[name]) productMap[name] = { name, qty: 0, revenue: 0 };
+    productMap[name].qty += parseInt(item.quantity || 0);
+    productMap[name].revenue += parseFloat(item.total_price || 0);
+  });
+  return Object.values(productMap)
+    .sort((a, b) => b.qty - a.qty)
+    .slice(0, limit);
+};
+
+export const getOverviewStats = async () => {
+  // Limites do mês no calendário de Fortaleza
+  const [year, month] = ceFortaleza(new Date()).split('-');
+  const nextMonthDate = new Date(Number(year), Number(month), 1); // month é 1-based → vira o mês seguinte
+  const startOfMonth = `${year}-${month}-01T00:00:00-03:00`;
+  const startOfNextMonth = `${nextMonthDate.getFullYear()}-${String(nextMonthDate.getMonth() + 1).padStart(2, '0')}-01T00:00:00-03:00`;
+  const startOfWeek = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
+
+  const headBudgets = () => supabase.from('budgets').select('id', { count: 'exact', head: true });
+  const count = async (query) => {
+    const { count: n, error } = await query;
+    if (error) throw error;
+    return n || 0;
+  };
+  const pending = (query) => query
+    .in('payment_status', ['a_receber', 'parcial'])
+    .not('status', 'in', '("cancelled","delivered")');
+
+  const [
+    totals, monthSales, weekCount, presencial, online, cancelled, delivered,
+    pendingCurrentData, pendingHistoricalCount, topProducts
+  ] = await Promise.all([
+    safeFigure('faturamento e ticket médio', getSalesTotals, { totalRevenue: 0, paidTotal: 0, paidCount: 0 }),
+    safeFigure('vendas do mês', () => fetchAllRows(() => supabase
+      .from('budgets')
+      .select('id, total, payment_status, entrada_valor')
+      .in('status', SALE_STATUSES)
+      .gte('created_at', startOfMonth)
+      .lt('created_at', startOfNextMonth)
+      .order('id')), []),
+    safeFigure('vendas da semana', () => count(headBudgets().in('status', SALE_STATUSES).gte('created_at', startOfWeek)), 0),
+    safeFigure('vendas presenciais', () => count(headBudgets().in('status', SALE_STATUSES).or('sale_type.eq.presencial,sale_type.is.null,sale_type.eq.')), 0),
+    safeFigure('vendas online', () => count(headBudgets().in('status', SALE_STATUSES).eq('sale_type', 'online')), 0),
+    safeFigure('cancelados', () => count(headBudgets().eq('status', 'cancelled')), 0),
+    safeFigure('entregues', () => count(supabase.from('delivery_routes').select('id', { count: 'exact', head: true }).eq('status', 'delivered')), 0),
+    safeFigure('a receber do mês', () => fetchAllRows(() => pending(supabase
+      .from('budgets')
+      .select('id, total, payment_status, entrada_valor'))
+      .gte('created_at', startOfMonth)
+      .lt('created_at', startOfNextMonth)
+      .order('id')), []),
+    safeFigure('pendentes de meses anteriores', () => count(pending(headBudgets()).lt('created_at', startOfMonth)), 0),
+    safeFigure('produtos mais vendidos', () => getTopProducts(5), [])
+  ]);
+
+  const monthRevenue = monthSales.reduce((sum, b) => {
+    if (b.payment_status === 'pago') {
+      return sum + parseFloat(b.total || 0);
+    }
+    if (b.payment_status === 'parcial') {
+      return sum + parseFloat(b.entrada_valor || 0);
+    }
+    return sum;
+  }, 0);
+
+  // Ticket médio: mesma fórmula de antes (vendas confirmed/delivered com pagamento 'pago'), agora sobre todo o histórico
+  const avgTicket = totals.paidCount > 0 ? totals.paidTotal / totals.paidCount : 0;
+
+  const pendingTotal = pendingCurrentData.reduce((sum, b) => {
+    if (b.payment_status === 'a_receber') return sum + parseFloat(b.total || 0);
+    if (b.payment_status === 'parcial') return sum + Math.max(0, parseFloat(b.total || 0) - parseFloat(b.entrada_valor || 0));
+    return sum;
+  }, 0);
+
+  return {
+    monthCount: monthSales.length,
+    weekCount,
+    totalRevenue: totals.totalRevenue,
+    monthRevenue,
+    avgTicket,
+    delivered,
+    cancelled,
+    presencial,
+    online,
+    pendingTotal,
+    pendingHistoricalCount,
+    topProducts
+  };
 };
 
 // ============================================

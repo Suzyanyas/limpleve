@@ -970,6 +970,63 @@
   cursor: pointer;
 }
 
+.create-form-save:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+/* Possíveis duplicados no mini-form */
+.create-form-duplicates {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  background: #fff8e6;
+  border: 1.5px solid #f5d98a;
+  border-radius: 8px;
+  padding: 10px;
+}
+
+.create-form-dup-title {
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: #8a6d1a;
+}
+
+.create-form-dup {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  background: white;
+  border-radius: 6px;
+  padding: 8px 10px;
+}
+
+.create-form-dup-info {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  font-size: 0.85rem;
+}
+
+.create-form-dup-info span {
+  font-size: 0.78rem;
+  color: #8a9bb0;
+  overflow-wrap: anywhere;
+}
+
+.create-form-dup-use {
+  flex-shrink: 0;
+  background: #304D73;
+  border: none;
+  border-radius: 6px;
+  padding: 6px 12px;
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: white;
+  cursor: pointer;
+}
+
 /* Manter para product-input e dropdown de produtos */
 .product-input {
   width: 100%;
