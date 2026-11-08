@@ -5,6 +5,7 @@ import {
   FaMapMarkerAlt, FaCreditCard,
 } from 'react-icons/fa';
 import { getDeliveryRoutesByDate } from '../services/managementService';
+import { formatBRL } from '../utils/format';
 import './DeliveryHistory.css';
 
 const todayFortaleza = () =>
@@ -18,8 +19,6 @@ const PAYMENT_LABELS = {
   boleto: 'Boleto',
 };
 
-const formatMoney = (v) => `R$ ${parseFloat(v || 0).toFixed(2)}`;
-
 const formatPayment = (method) => {
   if (!method) return '—';
   if (method.startsWith('misto|')) {
@@ -28,7 +27,7 @@ const formatPayment = (method) => {
       .split('|')
       .map((p) => {
         const [k, v] = p.split(':');
-        return `${PAYMENT_LABELS[k] || k}: R$ ${parseFloat(v).toFixed(2)}`;
+        return `${PAYMENT_LABELS[k] || k}: ${formatBRL(v)}`;
       })
       .join(' + ');
   }
@@ -102,8 +101,8 @@ export default function DeliveryHistory({ onBack }) {
             <tr key={i}>
               <td>{item.product_name}</td>
               <td className="dh-center">{item.quantity}</td>
-              <td className="dh-right">{formatMoney(item.unit_price)}</td>
-              <td className="dh-right">{formatMoney(item.total_price)}</td>
+              <td className="dh-right">{formatBRL(item.unit_price)}</td>
+              <td className="dh-right">{formatBRL(item.total_price)}</td>
             </tr>
           ))}
         </tbody>
@@ -137,11 +136,11 @@ export default function DeliveryHistory({ onBack }) {
               <FaCreditCard className="dh-icon-inline" />
               {formatPayment(b?.payment_method)}
               {entradaValor > 0 &&
-                ` — entrada ${formatMoney(entradaValor)}, restante na entrega`}
+                ` — entrada ${formatBRL(entradaValor)}, restante na entrega`}
             </span>
           </div>
           <div className="dh-card-right">
-            <span className="dh-total">{formatMoney(b?.total)}</span>
+            <span className="dh-total">{formatBRL(b?.total)}</span>
             {hasItems && (
               <button
                 className="dh-expand-btn"
@@ -168,7 +167,7 @@ export default function DeliveryHistory({ onBack }) {
     let paymentNote = null;
     if (b?.payment_status === 'a_receber') paymentNote = 'a receber na entrega';
     else if (b?.payment_status === 'parcial' && entradaValor > 0)
-      paymentNote = `entrada ${formatMoney(entradaValor)}, restante na entrega`;
+      paymentNote = `entrada ${formatBRL(entradaValor)}, restante na entrega`;
 
     return (
       <div className={`dh-card dh-card--${route.status}`}>
@@ -188,7 +187,7 @@ export default function DeliveryHistory({ onBack }) {
             </span>
           </div>
           <div className="dh-card-right">
-            <span className="dh-total">{formatMoney(b?.total)}</span>
+            <span className="dh-total">{formatBRL(b?.total)}</span>
             {hasItems && (
               <button
                 className="dh-expand-btn"
@@ -214,7 +213,7 @@ export default function DeliveryHistory({ onBack }) {
             <span className="dh-customer">{route.customer_name}</span>
           </div>
           <div className="dh-card-right">
-            <span className="dh-total dh-total--muted">{formatMoney(b?.total)}</span>
+            <span className="dh-total dh-total--muted">{formatBRL(b?.total)}</span>
           </div>
         </div>
       </div>
@@ -246,14 +245,14 @@ export default function DeliveryHistory({ onBack }) {
       <div className="dh-summary">
         <div className="dh-summary-card dh-summary-card--total">
           <span className="dh-summary-label">Total do dia</span>
-          <span className="dh-summary-value">{formatMoney(totalDia)}</span>
+          <span className="dh-summary-value">{formatBRL(totalDia)}</span>
           <span className="dh-summary-sub">
             {delivered.length + inProgress.length + pending.length} entregas
           </span>
         </div>
         <div className="dh-summary-card dh-summary-card--delivered">
           <span className="dh-summary-label">Concluídas</span>
-          <span className="dh-summary-value">{formatMoney(sum(delivered))}</span>
+          <span className="dh-summary-value">{formatBRL(sum(delivered))}</span>
           <span className="dh-summary-sub">
             {delivered.length} entrega{delivered.length !== 1 ? 's' : ''}
           </span>
@@ -261,7 +260,7 @@ export default function DeliveryHistory({ onBack }) {
         <div className="dh-summary-card dh-summary-card--active">
           <span className="dh-summary-label">Em rota + Pendentes</span>
           <span className="dh-summary-value">
-            {formatMoney(sum([...inProgress, ...pending]))}
+            {formatBRL(sum([...inProgress, ...pending]))}
           </span>
           <span className="dh-summary-sub">
             {inProgress.length + pending.length} entrega
@@ -270,7 +269,7 @@ export default function DeliveryHistory({ onBack }) {
         </div>
         <div className="dh-summary-card dh-summary-card--cancelled">
           <span className="dh-summary-label">Canceladas</span>
-          <span className="dh-summary-value">{formatMoney(sum(cancelled))}</span>
+          <span className="dh-summary-value">{formatBRL(sum(cancelled))}</span>
           <span className="dh-summary-sub">
             {cancelled.length} entrega{cancelled.length !== 1 ? 's' : ''}
           </span>

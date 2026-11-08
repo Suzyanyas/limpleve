@@ -4,7 +4,8 @@ import {
   FaCreditCard, FaCalendarAlt, FaStore, FaTruck, FaCheck,
 } from 'react-icons/fa';
 import toast from 'react-hot-toast';
-import { getPendingPayments, confirmBudgetPayment, confirmBudgetPaymentBatchMarkOnly, ceFortaleza } from '../services/managementService';
+import { getPendingPayments, confirmBudgetPayment, confirmBudgetPaymentBatchMarkOnly, ceFortaleza, shiftDateKey } from '../services/managementService';
+import { formatBRL } from '../utils/format';
 import './PendingPayments.css';
 
 const PAYMENT_LABELS = {
@@ -14,8 +15,6 @@ const PAYMENT_LABELS = {
   cartao_credito: 'Cartão Crédito',
   boleto: 'Boleto',
 };
-
-const formatMoney = (v) => `R$ ${parseFloat(v || 0).toFixed(2)}`;
 
 const formatDate = (iso) =>
   new Date(iso).toLocaleDateString('pt-BR', {
@@ -28,7 +27,7 @@ const formatPayment = (method) => {
   if (method.startsWith('misto|')) {
     return method.replace('misto|', '').split('|').map((p) => {
       const [k, v] = p.split(':');
-      return `${PAYMENT_LABELS[k] || k}: R$ ${parseFloat(v).toFixed(2)}`;
+      return `${PAYMENT_LABELS[k] || k}: ${formatBRL(v)}`;
     }).join(' + ');
   }
   return PAYMENT_LABELS[method] || method;
@@ -57,8 +56,8 @@ const ItemsTable = ({ budgetItems }) => (
           <tr key={i}>
             <td>{item.product_name}</td>
             <td className="pp-center">{item.quantity}</td>
-            <td className="pp-right">{formatMoney(item.unit_price)}</td>
-            <td className="pp-right">{formatMoney(item.total_price)}</td>
+            <td className="pp-right">{formatBRL(item.unit_price)}</td>
+            <td className="pp-right">{formatBRL(item.total_price)}</td>
           </tr>
         ))}
       </tbody>
@@ -103,16 +102,16 @@ const BudgetCard = ({ budget, isOpen, toggleExpand, openModal, isSelected, onTog
 
           {budget.payment_status === 'parcial' && (
             <span className="pp-meta pp-meta--sub">
-              Entrada paga: {formatMoney(budget.entrada_valor)} —
-              Restante: {formatMoney(vPendente)}
+              Entrada paga: {formatBRL(budget.entrada_valor)} —
+              Restante: {formatBRL(vPendente)}
             </span>
           )}
         </div>
 
         <div className="pp-card-right">
           <span className="pp-total-label">Total pedido</span>
-          <span className="pp-total">{formatMoney(budget.total)}</span>
-          <span className="pp-pending">{formatMoney(vPendente)} pendente</span>
+          <span className="pp-total">{formatBRL(budget.total)}</span>
+          <span className="pp-pending">{formatBRL(vPendente)} pendente</span>
 
           <div className="pp-card-actions">
             {hasItems && (
@@ -289,10 +288,9 @@ export default function PendingPayments() {
   };
 
   const todayStr = ceFortaleza(new Date());
-  const d7 = new Date(); d7.setDate(d7.getDate() - 7);
-  const d7Str = ceFortaleza(d7);
-  const d30 = new Date(); d30.setDate(d30.getDate() - 30);
-  const d30Str = ceFortaleza(d30);
+  // "7 dias" = hoje + 6 dias anteriores; "30 dias" = hoje + 29 anteriores (mesma conta do histórico diário)
+  const d7Str = shiftDateKey(todayStr, -6);
+  const d30Str = shiftDateKey(todayStr, -29);
 
   const filtered = items.filter((b) => {
     if (filterSaleType !== 'todos' && b.sale_type !== filterSaleType) return false;
@@ -376,7 +374,7 @@ export default function PendingPayments() {
         </div>
         <div className="pp-summary-card pp-summary-card--amount">
           <span className="pp-summary-label">Total a receber</span>
-          <span className="pp-summary-value">{formatMoney(totalPendente)}</span>
+          <span className="pp-summary-value">{formatBRL(totalPendente)}</span>
           <span className="pp-summary-sub">soma de todos os valores pendentes</span>
         </div>
       </div>
@@ -423,7 +421,7 @@ export default function PendingPayments() {
           <div className="pp-modal" onClick={(e) => e.stopPropagation()}>
             <div className="pp-modal-title">Confirmar recebimento</div>
             <div className="pp-modal-customer">{modal.budget.customer_name}</div>
-            <div className="pp-modal-valor">{formatMoney(pendingValue(modal.budget))}</div>
+            <div className="pp-modal-valor">{formatBRL(pendingValue(modal.budget))}</div>
             <div className="pp-modal-label">
               {modal.budget.payment_status === 'parcial'
                 ? 'Valor restante a receber'

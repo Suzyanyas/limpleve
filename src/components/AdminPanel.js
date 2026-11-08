@@ -30,7 +30,7 @@ import {
   deleteProduct,
   toggleProductAvailability
 } from '../services/productService';
-import { getOverviewStats, getDailyHistory, getPaymentMethodReport, PAYMENT_CATEGORIES, updateBudgetStatus, confirmBudgetPayment } from '../services/managementService';
+import { getOverviewStats, getDailyHistory, getPaymentMethodReport, PAYMENT_CATEGORIES, updateBudgetStatus, confirmBudgetPayment, ceFortaleza, shiftDateKey } from '../services/managementService';
 import ManagementDashboard from './ManagementDashboard';
 import CashManager from './CashManager';
 import OnlineConference from './OnlineConference';
@@ -41,15 +41,17 @@ import AdminLogin from './AdminLogin';
 import PinGate from './PinGate';
 import PinSettings from './PinSettings';
 import { supabase } from '../supabaseClient';
+import { formatBRL } from '../utils/format';
 import './AdminPanel.css';
 
 const PRODUCT_IMAGE_PLACEHOLDER =
   "data:image/svg+xml;charset=UTF-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' fill='%23e0e0e0'/%3E%3Cpath d='M30 65 L45 45 L58 58 L70 40 L80 65 Z' fill='%23bbb'/%3E%3Ccircle cx='38' cy='35' r='7' fill='%23bbb'/%3E%3C/svg%3E";
 
 const MONTH_NAMES = ['janeiro','fevereiro','março','abril','maio','junho','julho','agosto','setembro','outubro','novembro','dezembro'];
-const currentMonthName = MONTH_NAMES[new Date().getMonth()];
 
 export default function AdminPanel() {
+  // Mês no calendário de Fortaleza (o mesmo de getOverviewStats), recalculado a cada render
+  const currentMonthName = MONTH_NAMES[Number(ceFortaleza(new Date()).slice(5, 7)) - 1];
   const [session, setSession] = useState(undefined); // undefined = verificando, null = não logado
   const [products, setProducts] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -276,8 +278,6 @@ export default function AdminPanel() {
     .map(w => w ? w[0].toUpperCase() + w.slice(1) : w)
     .join(' ');
 
-  const formatBRL = (valor) => `R$ ${(parseFloat(valor) || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-
   const PAYMENT_METHOD_LABELS = {
     dinheiro: 'Dinheiro', pix: 'PIX',
     cartao_debito: 'Débito', cartao_credito: 'Crédito',
@@ -298,16 +298,15 @@ export default function AdminPanel() {
     'Misto não identificado': 'misto'
   };
 
+  // Rótulo de um dia 'YYYY-MM-DD' (calendário de Fortaleza). Não depende do fuso do navegador:
+  // meio-dia UTC é o mesmo dia civil em qualquer fuso, e é formatado em UTC para não deslocar.
   const formatDayLabel = (dateStr) => {
-    const [year, month, day] = dateStr.split('-').map(Number);
-    const d = new Date(year, month - 1, day);
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    const yesterday = new Date(today);
-    yesterday.setDate(yesterday.getDate() - 1);
-    if (d.getTime() === today.getTime()) return 'Hoje';
-    if (d.getTime() === yesterday.getTime()) return 'Ontem';
-    return d.toLocaleDateString('pt-BR', { weekday: 'short', day: '2-digit', month: '2-digit', timeZone: 'America/Sao_Paulo' });
+    const todayKey = ceFortaleza(new Date());
+    if (dateStr === todayKey) return 'Hoje';
+    if (dateStr === shiftDateKey(todayKey, -1)) return 'Ontem';
+    const [y, m, d] = dateStr.split('-').map(Number);
+    return new Date(Date.UTC(y, m - 1, d, 12))
+      .toLocaleDateString('pt-BR', { weekday: 'short', day: '2-digit', month: '2-digit', timeZone: 'UTC' });
   };
 
   const loadProducts = async () => {
@@ -1190,8 +1189,8 @@ export default function AdminPanel() {
                         </div>
                         <div className="ov-combined-divider" />
                         <div className="ov-combined-item">
-                          <span className="ov-value">R$ {overviewStats.monthRevenue.toFixed(2)}</span>
-                          <span className="ov-label">Faturado em {currentMonthName}</span>
+                          <span className="ov-value">{formatBRL(overviewStats.monthRevenue)}</span>
+                          <span className="ov-label">Vendido em {currentMonthName}</span>
                         </div>
                       </div>
                     </div>
@@ -1200,10 +1199,10 @@ export default function AdminPanel() {
                   <div className="ov-card purple">
                     <div className="ov-icon"><FaBullseye /></div>
                     <div className="ov-info">
-                      <span className="ov-value">R$ {overviewStats.avgTicket.toFixed(2)}</span>
+                      <span className="ov-value">{formatBRL(overviewStats.avgTicket)}</span>
                       <span className="ov-label">Ticket médio</span>
                     </div>
-                    <div className="ov-sub">Por venda confirmada</div>
+                    <div className="ov-sub">Por venda paga, todo o período</div>
                   </div>
                 </div>
 
@@ -1230,7 +1229,7 @@ export default function AdminPanel() {
                     >
                       <div className="ov-icon"><FaClock /></div>
                       <div className="ov-info">
-                        <span className="ov-value">R$ {overviewStats.pendingTotal.toFixed(2)}</span>
+                        <span className="ov-value">{formatBRL(overviewStats.pendingTotal)}</span>
                         <span className="ov-label">A receber · Mês atual</span>
                       </div>
                       {overviewStats.pendingHistoricalCount > 0 && (
@@ -1268,7 +1267,7 @@ export default function AdminPanel() {
                                 <div className="tp-bar-fill" style={{width: `${pct}%`}} />
                               </div>
                             </div>
-                            <span className="tp-revenue">R$ {p.revenue.toFixed(2)}</span>
+                            <span className="tp-revenue">{formatBRL(p.revenue)}</span>
                           </div>
                         );
                       })}
@@ -1315,9 +1314,9 @@ export default function AdminPanel() {
                         </div>
                         <div className="daily-day-right">
                           <span className="daily-day-count">{day.count} venda{day.count !== 1 ? 's' : ''}</span>
-                          <span className="daily-day-revenue">R$ {day.revenue.toFixed(2)}</span>
+                          <span className="daily-day-revenue">{formatBRL(day.totalVendido)}</span>
                           {day.aReceber > 0 && (
-                            <span className="daily-day-a-receber">A receber: R$ {day.aReceber.toFixed(2)}</span>
+                            <span className="daily-day-a-receber">A receber: {formatBRL(day.aReceber)}</span>
                           )}
                           {day.cancelled > 0 && (
                             <span className="daily-day-cancelled">{day.cancelled} cancel.</span>
@@ -1362,7 +1361,7 @@ export default function AdminPanel() {
                                   {new Date(b.created_at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', timeZone: 'America/Sao_Paulo' })}
                                 </span>
                                 <span className="daily-order-total">
-                                  R$ {parseFloat(b.total || 0).toFixed(2)}
+                                  {formatBRL(b.total)}
                                 </span>
                               </div>
                               {b.budget_items && b.budget_items.length > 0 && (
@@ -1557,7 +1556,7 @@ export default function AdminPanel() {
                     {b.budget_items.map((item, idx) => (
                       <div key={idx} className="budget-detail-modal-item">
                         <span>{item.quantity}x {item.product_name}</span>
-                        <span>R$ {parseFloat(item.total_price || 0).toFixed(2)}</span>
+                        <span>{formatBRL(item.total_price)}</span>
                       </div>
                     ))}
                   </div>
@@ -1566,7 +1565,7 @@ export default function AdminPanel() {
 
               <div className="budget-detail-modal-total">
                 <span>Total</span>
-                <span>R$ {parseFloat(b.total || 0).toFixed(2)}</span>
+                <span>{formatBRL(b.total)}</span>
               </div>
 
               {(b.payment_status === 'a_receber' || b.payment_status === 'parcial' || (b.status !== 'cancelled' && b.status !== 'delivered')) && (

@@ -623,48 +623,52 @@ export const ceFortaleza = (date) => new Intl.DateTimeFormat('en-CA', {
   year: 'numeric', month: '2-digit', day: '2-digit',
 }).format(date);
 
+// Soma n dias a uma chave 'YYYY-MM-DD' (aritmética de calendário pura, sem depender do fuso do navegador).
+// Usa meio-dia UTC para que nenhuma virada de dia afete o resultado.
+export const shiftDateKey = (key, n) => {
+  const [y, m, d] = key.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d + n, 12)).toISOString().slice(0, 10);
+};
+
 export const getDailyHistory = async (days = 30) => {
   try {
-    const since = new Date();
-    since.setDate(since.getDate() - days + 1);
-    since.setHours(0, 0, 0, 0);
+    // Dia da venda = dia de criação (created_at) no calendário de Fortaleza.
+    // A mesma chave seleciona as linhas e agrupa os dias; editar/confirmar/entregar um orçamento
+    // mexe em updated_at (trigger), mas nunca muda o dia em que a venda aparece aqui.
+    const since = `${shiftDateKey(ceFortaleza(new Date()), -(days - 1))}T00:00:00-03:00`;
 
     const data = await fetchAllRows(() => supabase
       .from('budgets')
       .select(`
-        id, customer_name, total, status, sale_type, payment_status, payment_method, entrada_valor, created_at, updated_at,
+        id, customer_name, total, status, sale_type, payment_status, payment_method, entrada_valor, created_at,
         budget_items(product_name, quantity, total_price)
       `)
-      .gte('created_at', since.toISOString())
+      .neq('status', 'draft') // rascunho não é venda: nem conta nem aparece na lista do dia
+      .gte('created_at', since)
       .order('created_at', { ascending: false })
       .order('id'));
 
-    // Agrupa por data no calendário de São Paulo (independente do fuso do navegador)
     const grouped = {};
     (data || []).forEach(b => {
-      // Agrupa pelo dia em que o pagamento foi efectuado (updated_at para pago/parcial)
-      // ou pelo created_at para a_receber (aparece no dia da criação só no aReceber)
-      const isPaid = b.payment_status === 'pago' || b.payment_status === 'parcial';
-      const dateToUse = isPaid ? new Date(b.updated_at) : new Date(b.created_at);
-      const key = spDateKey(dateToUse);
+      const key = ceFortaleza(new Date(b.created_at));
 
-      if (!grouped[key]) grouped[key] = { date: key, budgets: [], revenue: 0, count: 0, cancelled: 0, aReceber: 0, recebido: 0 };
+      if (!grouped[key]) grouped[key] = { date: key, budgets: [], count: 0, totalVendido: 0, aReceber: 0, cancelled: 0 };
       grouped[key].budgets.push(b);
 
       if (b.status === 'cancelled') {
         grouped[key].cancelled++;
-      } else if (b.status !== 'draft') {
-        grouped[key].count++;
+        return;
+      }
 
-        if (b.payment_status === 'pago') {
-          grouped[key].revenue += parseFloat(b.total || 0);
-          grouped[key].recebido += parseFloat(b.total || 0);
-        } else if (b.payment_status === 'parcial') {
-          grouped[key].revenue += parseFloat(b.entrada_valor || 0);
-          grouped[key].recebido += parseFloat(b.entrada_valor || 0);
-        } else if (b.payment_status === 'a_receber') {
-          grouped[key].aReceber += parseFloat(b.total || 0);
-        }
+      // totalVendido: soma de total de todo orçamento não cancelado, qualquer payment_status.
+      // aReceber: total dos a_receber + restante (total - entrada) dos parcial; mesma regra de pendingTotal.
+      const total = parseFloat(b.total || 0);
+      grouped[key].count++;
+      grouped[key].totalVendido += total;
+      if (b.payment_status === 'a_receber') {
+        grouped[key].aReceber += total;
+      } else if (b.payment_status === 'parcial') {
+        grouped[key].aReceber += Math.max(0, total - parseFloat(b.entrada_valor || 0));
       }
     });
 
@@ -981,7 +985,7 @@ export const getOverviewStats = async () => {
     safeFigure('faturamento e ticket médio', getSalesTotals, { totalRevenue: 0, paidTotal: 0, paidCount: 0 }),
     safeFigure('vendas do mês', () => fetchAllRows(() => supabase
       .from('budgets')
-      .select('id, total, payment_status, entrada_valor')
+      .select('id, total')
       .in('status', SALE_STATUSES)
       .gte('created_at', startOfMonth)
       .lt('created_at', startOfNextMonth)
@@ -1001,15 +1005,9 @@ export const getOverviewStats = async () => {
     safeFigure('produtos mais vendidos', () => getTopProducts(5), [])
   ]);
 
-  const monthRevenue = monthSales.reduce((sum, b) => {
-    if (b.payment_status === 'pago') {
-      return sum + parseFloat(b.total || 0);
-    }
-    if (b.payment_status === 'parcial') {
-      return sum + parseFloat(b.entrada_valor || 0);
-    }
-    return sum;
-  }, 0);
+  // Vendido no mês: soma de total de toda venda confirmed/delivered do mês, qualquer payment_status
+  // (mesmo critério de sales_totals.total_revenue e do cabeçalho do histórico diário)
+  const monthRevenue = monthSales.reduce((sum, b) => sum + parseFloat(b.total || 0), 0);
 
   // Ticket médio: mesma fórmula de antes (vendas confirmed/delivered com pagamento 'pago'), agora sobre todo o histórico
   const avgTicket = totals.paidCount > 0 ? totals.paidTotal / totals.paidCount : 0;
