@@ -239,27 +239,32 @@
 
 .stats-bottom-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  /* minmax(0, 1fr): as colunas dividem o espaco igualmente e podem encolher abaixo do
+     conteudo minimo dos paineis. Com 1fr o grid estourava o .admin-panel e o excesso
+     era cortado pelo overflow-x: hidden. */
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 32px;
   align-items: start;
   margin-bottom: 40px;
 }
-@media (max-width: 900px) {
+@media (max-width: 1200px) {
   .stats-bottom-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
 .stats-middle-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  /* minmax(0, 1fr): mesma correcao do .stats-bottom-grid. Sem o 0 as colunas nao
+     encolhem abaixo do conteudo minimo e o excesso era cortado pelo overflow-x: hidden. */
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 32px;
   align-items: start;
   margin-bottom: 40px;
 }
-@media (max-width: 900px) {
+@media (max-width: 1200px) {
   .stats-middle-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
@@ -2350,6 +2355,7 @@
 
   .daily-day-right {
     gap: 8px;
+    flex-wrap: wrap;
   }
 
   .daily-order-meta {

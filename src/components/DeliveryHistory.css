@@ -227,25 +227,23 @@
   color: #fff;
   font-size: 16px;
   font-weight: 700;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
 }
 
 .dh-meta {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 6px;
   color: rgba(255, 255, 255, 0.7);
   font-size: 13px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  text-align: left;
+  overflow-wrap: anywhere;
 }
 
 .dh-icon-inline {
   font-size: 12px;
   flex-shrink: 0;
+  margin-top: 4px; /* centraliza o icone na primeira linha (13px x line-height 1.6) */
   color: rgba(255, 255, 255, 0.5);
 }
 
@@ -328,6 +326,14 @@
 .dh-right  { text-align: right; }
 
 /* ── Responsive ─────────────────────────────────────────────────────────────── */
+/* Mesmo breakpoint de .stats-bottom-grid (AdminPanel.css): abaixo dele os paineis
+   empilham e o Pendentes deve ficar logo abaixo do conteudo do Historico. */
+@media (max-width: 1200px) {
+  .dh-root {
+    min-height: 0;
+  }
+}
+
 @media (max-width: 640px) {
   .dh-root {
     padding: 16px 12px 48px;
