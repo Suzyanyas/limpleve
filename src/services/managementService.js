@@ -98,6 +98,26 @@ export const deleteCustomer = async (id) => {
 
 const CUSTOMER_SEARCH_COLUMNS = 'id, name, code, whatsapp, phone, address';
 
+// Cliente genérico do balcão, identificado só pelo id (nomes parecidos são clientes normais).
+// O app só lê, nunca cria.
+export const GENERIC_CUSTOMER_ID = '178c8ee1-3814-4adf-bf72-cec556e23fcc';
+export const isGenericCustomer = (customer) => customer?.id === GENERIC_CUSTOMER_ID;
+
+export const getGenericCustomer = async () => {
+  try {
+    const { data, error } = await supabase
+      .from('customers')
+      .select(CUSTOMER_SEARCH_COLUMNS)
+      .eq('id', GENERIC_CUSTOMER_ID)
+      .maybeSingle();
+    if (error) throw error;
+    return { success: true, data };
+  } catch (error) {
+    console.error('Erro ao carregar o cliente Geral:', error);
+    return { success: false, error, data: null };
+  }
+};
+
 export const normalizeCustomerName = (s) =>
   (s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().replace(/\s+/g, ' ').toLowerCase();
 

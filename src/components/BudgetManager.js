@@ -9,6 +9,8 @@ import {
   searchCustomers,
   findPossibleDuplicateCustomers,
   fillEmptyCustomerFields,
+  getGenericCustomer,
+  isGenericCustomer,
   normalizeCustomerName,
   createBudget,
   updateBudget,
@@ -51,6 +53,9 @@ export default function BudgetManager({ onBack, initialBudget, openNew, onUpdate
   const [savingCustomer, setSavingCustomer] = useState(false);
   const [products, setProducts] = useState([]);
   const [selectedCustomer, setSelectedCustomer] = useState(null);
+  const [genericCustomer, setGenericCustomer] = useState({ status: 'loading', data: null });
+  // true só em orçamento novo em que a equipe ainda não tirou o cliente
+  const [defaultCustomerAllowed, setDefaultCustomerAllowed] = useState(!initialBudget && !!openNew);
   const [items, setItems] = useState([]);
   const [currentItem, setCurrentItem] = useState({
     product: null,
@@ -101,6 +106,21 @@ export default function BudgetManager({ onBack, initialBudget, openNew, onUpdate
   const productNameInputRef = useRef(null);
   const initialBudgetHandledRef = useRef(false);
   const customerSearchSeq = useRef(0);
+
+  useEffect(() => {
+    getGenericCustomer().then(({ success, data }) =>
+      setGenericCustomer({ status: !success ? 'error' : data ? 'ok' : 'missing', data }));
+  }, []);
+
+  useEffect(() => {
+    if (!genericCustomer.data || !defaultCustomerAllowed) return;
+    if (view !== 'form' || saleType !== 'presencial' || budgetData) return;
+    // não atropela quem já começou a buscar ou criar um cliente
+    if (selectedCustomer || customerFilter.trim() || creatingCustomer) return;
+    setSelectedCustomer(genericCustomer.data);
+    setCustomerWhatsapp('');
+    // customerFilter e creatingCustomer ficam fora das dependências de propósito
+  }, [genericCustomer, defaultCustomerAllowed, view, saleType, budgetData, selectedCustomer]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (postSaleModal) {
@@ -190,6 +210,7 @@ export default function BudgetManager({ onBack, initialBudget, openNew, onUpdate
   };
 
   const resetForm = () => {
+    setDefaultCustomerAllowed(true);
     setBudgetData(null);
     setSelectedCustomer(null);
     setItems([]);
@@ -210,6 +231,7 @@ export default function BudgetManager({ onBack, initialBudget, openNew, onUpdate
   };
 
   const loadBudgetDetail = async (budgetId) => {
+    setDefaultCustomerAllowed(false);
     const budget = await getBudgetById(budgetId);
     if (budget) {
       setBudgetData(budget);
@@ -393,7 +415,7 @@ export default function BudgetManager({ onBack, initialBudget, openNew, onUpdate
   };
 
   const handleWhatsappBlur = async () => {
-    if (!selectedCustomer?.id) return;
+    if (!selectedCustomer?.id || isGenericCustomer(selectedCustomer)) return;
     const value = customerWhatsapp.trim();
     const current = (selectedCustomer.whatsapp || selectedCustomer.phone || '').trim();
     if (!value || value === current) return;
@@ -619,7 +641,7 @@ export default function BudgetManager({ onBack, initialBudget, openNew, onUpdate
 
   // Completa só campos vazios do cadastro; falha não bloqueia a venda
   const fillCustomerFromBudget = async () => {
-    if (!selectedCustomer?.id) return;
+    if (!selectedCustomer?.id || isGenericCustomer(selectedCustomer)) return;
     const { success } = await fillEmptyCustomerFields(selectedCustomer.id, {
       whatsapp: customerWhatsapp,
       address: effectiveDeliveryAddress()
@@ -1691,6 +1713,16 @@ export default function BudgetManager({ onBack, initialBudget, openNew, onUpdate
         <div className="form-section">
           <label className="section-label">Cliente</label>
 
+          {defaultCustomerAllowed && !budgetData && saleType === 'presencial' && !selectedCustomer && genericCustomer.status !== 'ok' && (
+            genericCustomer.status === 'loading' ? (
+              <span className="manter-orcamento-hint">Carregando o cliente Geral...</span>
+            ) : (
+              <div className="payment-required-alert" role="alert" style={{ marginBottom: 8 }}>
+                Não foi possível carregar o cliente Geral. Escolha um cliente cadastrado.
+              </div>
+            )
+          )}
+
           {selectedCustomer ? (
             /* Cliente selecionado — chip */
             <div className="customer-chip">
@@ -1698,20 +1730,22 @@ export default function BudgetManager({ onBack, initialBudget, openNew, onUpdate
               <div className="chip-info">
                 <span className="chip-name">{selectedCustomer.name}</span>
               </div>
-              <div className="chip-whatsapp">
-                <span className="chip-wp-icon">📱</span>
-                <input
-                  type="tel"
-                  value={customerWhatsapp}
-                  onChange={(e) => setCustomerWhatsapp(e.target.value)}
-                  onBlur={handleWhatsappBlur}
-                  placeholder="WhatsApp"
-                  className="chip-wp-input"
-                />
-              </div>
+              {!isGenericCustomer(selectedCustomer) && (
+                <div className="chip-whatsapp">
+                  <span className="chip-wp-icon">📱</span>
+                  <input
+                    type="tel"
+                    value={customerWhatsapp}
+                    onChange={(e) => setCustomerWhatsapp(e.target.value)}
+                    onBlur={handleWhatsappBlur}
+                    placeholder="WhatsApp"
+                    className="chip-wp-input"
+                  />
+                </div>
+              )}
               <button
                 className="chip-clear"
-                onClick={() => { setSelectedCustomer(null); setCustomerFilter(''); setCustomerWhatsapp(''); setDeliveryAddress(''); }}
+                onClick={() => { setDefaultCustomerAllowed(false); setSelectedCustomer(null); setCustomerFilter(''); setCustomerWhatsapp(''); setDeliveryAddress(''); }}
               >✕</button>
             </div>
           ) : (
@@ -1856,7 +1890,13 @@ export default function BudgetManager({ onBack, initialBudget, openNew, onUpdate
             <button
               type="button"
               className={`sale-type-btn online ${saleType === 'online' ? 'active' : ''}`}
-              onClick={() => { setSaleType('online'); setHasDelivery(false); }}
+              onClick={() => {
+                // Online não usa o cliente padrão; orçamento já salvo mantém o cliente
+                if (!budgetData && saleType === 'presencial' && isGenericCustomer(selectedCustomer)) {
+                  setSelectedCustomer(null); setCustomerFilter(''); setCustomerWhatsapp('');
+                }
+                setSaleType('online'); setHasDelivery(false);
+              }}
             >
               <FaGlobe /> Online
             </button>
@@ -2125,7 +2165,7 @@ export default function BudgetManager({ onBack, initialBudget, openNew, onUpdate
               rows={2}
               autoFocus={saleType === 'presencial'}
             />
-            {selectedCustomer?.id && deliveryAddress.trim() && deliveryAddress.trim() !== (selectedCustomer?.address || '').trim() && (
+            {selectedCustomer?.id && !isGenericCustomer(selectedCustomer) && deliveryAddress.trim() && deliveryAddress.trim() !== (selectedCustomer?.address || '').trim() && (
               <button
                 type="button"
                 className="save-address-btn"
